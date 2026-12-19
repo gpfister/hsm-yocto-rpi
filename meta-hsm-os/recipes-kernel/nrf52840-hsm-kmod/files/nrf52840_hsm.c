@@ -20,6 +20,7 @@
 #include <linux/device.h>
 #include <linux/mutex.h>
 #include <linux/poll.h>
+#include <linux/termios.h>
 #include <linux/version.h>
 
 #define DRIVER_NAME "nrf52840_hsm"
@@ -57,7 +58,21 @@ struct hsm_port {
     char ble_address[32];
     int port_index;
     bool is_open;
+    struct termios termios;
+    unsigned int modem_status;
+    bool excl;
 };
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0)
+static char *hsm_devnode(const struct device *dev, umode_t *mode)
+#else
+static char *hsm_devnode(struct device *dev, umode_t *mode)
+#endif
+{
+    if (mode)
+        *mode = 0660;
+    return NULL;
+}
 
 static int hsm_open(struct inode *inode, struct file *file)
 {
@@ -158,14 +173,109 @@ static ssize_t hsm_write(struct file *file, const char __user *user_buf, size_t 
     return bytes_written;
 }
 
+static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+    struct hsm_port *port = file->private_data;
+    void __user *argp = (void __user *)arg;
+    unsigned int mstat;
+    int zero = 0;
+    int ret = 0;
+
+    if (!port)
+        return -ENODEV;
+
+    mutex_lock(&port->lock);
+    if (!port->udev) {
+        mutex_unlock(&port->lock);
+        return -ENODEV;
+    }
+
+    switch (cmd) {
+    case TCGETS:
+        if (copy_to_user(argp, &port->termios, sizeof(port->termios)))
+            ret = -EFAULT;
+        break;
+    case TCSETS:
+    case TCSETSW:
+    case TCSETSF:
+        if (copy_from_user(&port->termios, argp, sizeof(port->termios)))
+            ret = -EFAULT;
+        break;
+    case TIOCMGET:
+        mstat = port->modem_status;
+        if (copy_to_user(argp, &mstat, sizeof(mstat)))
+            ret = -EFAULT;
+        break;
+    case TIOCMSET:
+        if (copy_from_user(&mstat, argp, sizeof(mstat)))
+            ret = -EFAULT;
+        else
+            port->modem_status = (port->modem_status & ~(TIOCM_DTR | TIOCM_RTS)) |
+                                 (mstat & (TIOCM_DTR | TIOCM_RTS));
+        break;
+    case TIOCMBIS:
+        if (copy_from_user(&mstat, argp, sizeof(mstat)))
+            ret = -EFAULT;
+        else
+            port->modem_status |= (mstat & (TIOCM_DTR | TIOCM_RTS));
+        break;
+    case TIOCMBIC:
+        if (copy_from_user(&mstat, argp, sizeof(mstat)))
+            ret = -EFAULT;
+        else
+            port->modem_status &= ~(mstat & (TIOCM_DTR | TIOCM_RTS));
+        break;
+    case TIOCEXCL:
+        port->excl = true;
+        break;
+    case TIOCNXCL:
+        port->excl = false;
+        break;
+    case TCFLSH:
+    case TCSBRK:
+        ret = 0;
+        break;
+    case FIONREAD:
+        if (copy_to_user(argp, &zero, sizeof(zero)))
+            ret = -EFAULT;
+        break;
+    default:
+        ret = -ENOTTY;
+        break;
+    }
+
+    mutex_unlock(&port->lock);
+    return ret;
+}
+
+static __poll_t hsm_poll(struct file *file, poll_table *wait)
+{
+    struct hsm_port *port = file->private_data;
+    __poll_t mask;
+
+    if (!port)
+        return EPOLLERR | EPOLLHUP;
+
+    mutex_lock(&port->lock);
+    if (port->udev)
+        mask = EPOLLIN | EPOLLRDNORM | EPOLLOUT | EPOLLWRNORM;
+    else
+        mask = EPOLLERR | EPOLLHUP;
+    mutex_unlock(&port->lock);
+
+    return mask;
+}
+
 static const struct file_operations hsm_fops = {
-    .owner   = THIS_MODULE,
-    .open    = hsm_open,
-    .release = hsm_release,
-    .read    = hsm_read,
-    .write   = hsm_write,
+    .owner          = THIS_MODULE,
+    .open           = hsm_open,
+    .release        = hsm_release,
+    .read           = hsm_read,
+    .write          = hsm_write,
+    .unlocked_ioctl = hsm_ioctl,
+    .poll           = hsm_poll,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
-    .llseek  = noop_llseek,
+    .llseek         = noop_llseek,
 #endif
     /* Linux 6.12+: no_llseek was removed; a NULL .llseek makes the node non-seekable */
 };
@@ -205,6 +315,12 @@ static int hsm_probe(struct usb_interface *interface, const struct usb_device_id
     port->udev = usb_get_dev(udev);
     port->interface = interface;
     port->port_index = port_idx;
+    port->termios.c_cflag = B115200 | CS8 | CREAD | CLOCAL;
+    port->termios.c_iflag = IGNPAR;
+    port->termios.c_oflag = 0;
+    port->termios.c_lflag = 0;
+    port->modem_status = TIOCM_DTR | TIOCM_RTS | TIOCM_CTS | TIOCM_DSR | TIOCM_CAR;
+    port->excl = false;
 
     /* Extract hardware BLE MAC serial string */
     if (udev->serial) {
@@ -305,6 +421,7 @@ static int __init nrf52840_hsm_init(void)
         unregister_chrdev_region(hsm_major_dev, HSM_MAX_DEVICES);
         return PTR_ERR(hsm_class);
     }
+    hsm_class->devnode = hsm_devnode;
 
     result = usb_register(&hsm_driver);
     if (result) {
