@@ -2,7 +2,9 @@
 /*
  * nrf52840_hsm.c - Linux Kernel Driver for nRF52840 HSM USB Dongle
  *
- * Exposes deterministic device nodes: /dev/tty.hsm<ble_address><port>
+ * Exposes deterministic role-based device nodes:
+ * - /dev/tty.hsm<ble_address>       (HSM AT command channel, cdc_acm_uart1)
+ * - /dev/tty.hsm<ble_address>-debug (Zephyr debug console, cdc_acm_uart0, dev mode only)
  * In production mode (hsm_dev_mode=0), strictly binds to the HSM AT command
  * channel (cdc_acm_uart1) and suppresses the Zephyr debug logging interface.
  *
@@ -56,7 +58,6 @@ struct hsm_port {
     __u8 bulk_in_endpointAddr;
     __u8 bulk_out_endpointAddr;
     char ble_address[32];
-    int port_index;
     bool is_open;
     struct termios termios;
     unsigned int modem_status;
@@ -286,7 +287,7 @@ static int hsm_probe(struct usb_interface *interface, const struct usb_device_id
     struct usb_host_interface *iface_desc = interface->cur_altsetting;
     struct usb_endpoint_descriptor *endpoint;
     struct hsm_port *port;
-    int i, iface_num, port_idx;
+    int i, iface_num;
     int retval = -ENODEV;
     char dev_name[64];
 
@@ -304,9 +305,6 @@ static int hsm_probe(struct usb_interface *interface, const struct usb_device_id
         return -ENODEV;
     }
 
-    /* Assign logical port index */
-    port_idx = (!hsm_dev_mode) ? 0 : (iface_num >= 2 ? 1 : 0);
-
     port = kzalloc(sizeof(struct hsm_port), GFP_KERNEL);
     if (!port)
         return -ENOMEM;
@@ -314,7 +312,6 @@ static int hsm_probe(struct usb_interface *interface, const struct usb_device_id
     mutex_init(&port->lock);
     port->udev = usb_get_dev(udev);
     port->interface = interface;
-    port->port_index = port_idx;
     port->termios.c_cflag = B115200 | CS8 | CREAD | CLOCAL;
     port->termios.c_iflag = IGNPAR;
     port->termios.c_oflag = 0;
@@ -355,8 +352,15 @@ static int hsm_probe(struct usb_interface *interface, const struct usb_device_id
         goto error;
     }
 
-    /* Create deterministic character device node: /dev/tty.hsm<ble_address><number> */
-    snprintf(dev_name, sizeof(dev_name), "tty.hsm%s%d", port->ble_address, port->port_index);
+    /*
+     * Create role-based deterministic character device node:
+     * - iface_num >= 2 (cdc_acm_uart1, HSM AT channel): /dev/tty.hsm<ble_address>
+     * - iface_num < 2 (cdc_acm_uart0, debug console, dev mode only): /dev/tty.hsm<ble_address>-debug
+     */
+    if (iface_num >= 2)
+        snprintf(dev_name, sizeof(dev_name), "tty.hsm%s", port->ble_address);
+    else
+        snprintf(dev_name, sizeof(dev_name), "tty.hsm%s-debug", port->ble_address);
     port->vdev = device_create(hsm_class, &interface->dev, port->devno, port, "%s", dev_name);
     if (IS_ERR(port->vdev)) {
         retval = PTR_ERR(port->vdev);
