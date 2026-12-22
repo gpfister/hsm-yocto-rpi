@@ -1,7 +1,7 @@
 SUMMARY = "Out-of-tree Linux Kernel Driver for nRF52840 HSM Dongle"
-DESCRIPTION = "Kernel character device driver exposing deterministic /dev/tty.hsm<ble_address><number> nodes with production AT interface filtering."
+DESCRIPTION = "Kernel character device driver exposing deterministic /dev/tty.hsm<ble_address> and /dev/tty.hsm<ble_address>-debug nodes with production AT interface filtering."
 LICENSE = "GPL-2.0-only"
-LIC_FILES_CHKSUM = "file://nrf52840_hsm.c;beginline=1;endline=10;md5=74bea7ac8085d514df64c426d3b511b8"
+LIC_FILES_CHKSUM = "file://nrf52840_hsm.c;beginline=1;endline=12;md5=2a3dccfbf0cbbc7c536749c6eceea91c"
 
 inherit module
 

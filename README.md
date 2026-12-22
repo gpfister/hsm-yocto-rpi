@@ -26,7 +26,7 @@ This repository contains the Yocto Project 6.1 (`blacksail`, BitBake 2.20) build
 |  - Clean Console: logo.nologo, # CONFIG_LOGO is not set                 |
 |  - Out-of-tree Driver: nrf52840-hsm-kmod                               |
 |    -> Matches USB 0x1209:0x0001                                         |
-|    -> Registers /dev/tty.hsm<ble_address><number>                       |
+|    -> Registers /dev/tty.hsm<ble_address> (AT) and -debug (dev console) |
 |    -> Production: Strictly binds AT channel (cdc_acm_uart1)             |
 |    -> Dev: Binds both AT channel and debug console                      |
 |  - Hardware RTC: Maxim DS3231SN on primary I2C-1 (Pins 1, 3, 5, 9)     |
