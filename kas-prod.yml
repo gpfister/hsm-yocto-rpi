@@ -10,7 +10,7 @@ local_conf_header:
     # Production hardening: Disable all debug features
     EXTRA_IMAGE_FEATURES = ""
     
-    # Kernel Module in Production Mode: Strictly exposes AT crypto channel (/dev/tty.hsm<ble>0)
+    # Kernel Module in Production Mode: Strictly exposes AT crypto channel (/dev/tty.hsm<ble>)
     HSM_DEV_MODE = "0"
     
     # Read-only rootfs enforcement
